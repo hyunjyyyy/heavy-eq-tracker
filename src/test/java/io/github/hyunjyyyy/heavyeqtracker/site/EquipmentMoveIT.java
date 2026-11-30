@@ -1,7 +1,10 @@
 package io.github.hyunjyyyy.heavyeqtracker.site;
 
 import io.github.hyunjyyyy.heavyeqtracker.IntegrationTest;
+import io.github.hyunjyyyy.heavyeqtracker.location.FixType;
 import io.github.hyunjyyyy.heavyeqtracker.location.latest.LatestLocationCache;
+import io.github.hyunjyyyy.heavyeqtracker.location.pipeline.LocationEventWriter;
+import io.github.hyunjyyyy.heavyeqtracker.location.pipeline.LocationMessage;
 import io.github.hyunjyyyy.heavyeqtracker.zone.Zone;
 import io.github.hyunjyyyy.heavyeqtracker.zone.ZoneCatalog;
 import io.github.hyunjyyyy.heavyeqtracker.zone.ZoneKind;
@@ -12,6 +15,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -42,6 +46,8 @@ class EquipmentMoveIT extends IntegrationTest {
     @Autowired EquipmentMoveService moveService;
     @Autowired StringRedisTemplate redis;
     @Autowired JdbcTemplate jdbc;
+    @Autowired LocationEventWriter writer;
+    @Autowired TransactionTemplate transactions;
 
     @Test
     void moveClosesPresencePairAndFleetOfOldSite() throws Exception {
@@ -122,6 +128,52 @@ class EquipmentMoveIT extends IntegrationTest {
         assertThat(count("SELECT COUNT(*) FROM proximity_pair_state")).isZero();
         assertThat(redis.opsForZSet().score(LatestLocationCache.fleetKey(1L), String.valueOf(mover))).isNull();
         assertThat(count("SELECT COUNT(*) FROM equipment_zone_presence WHERE equipment_id = ?", stayer)).isEqualTo(1);   // 대조군
+    }
+
+    /* 저장이 장비 잠금을 기다리는 동안 이동이 커밋되는 경우. 저장이 잠금보다 먼저 다른 조회를 하면
+       그때의 스냅샷으로 옛 배정을 열린 것으로 읽어 판정한다 */
+    @Test
+    void locationWaitingForLockDuringMoveIsNotJudgedInOldSite() throws Exception {
+        long siteB = siteRepository.save(new Site("test-site-b")).getId();
+        zoneRepository.save(new Zone("yard", ZoneKind.WORK, SQUARE));   // 현장 1 구역
+        zoneCatalog.reload();
+        Long mover = newEquipment();
+        String key = UUID.randomUUID().toString();
+        LocationMessage message = new LocationMessage(key, mover, 1L, 37.56650, 126.9780, null, null,
+                FixType.SINGLE, 3.0, Instant.now(), Instant.now());   // 이동 전에 현장 1에서 찍힘
+
+        CountDownLatch moved = new CountDownLatch(1);
+        CountDownLatch commit = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> move = pool.submit(() -> SiteContext.run(1L, () -> transactions.executeWithoutResult(tx -> {
+                moveService.move(1L, mover, siteB);   // 잠금을 쥔 채 커밋을 미룬다
+                moved.countDown();
+                awaitQuietly(commit);
+            })));
+            moved.await();
+            Future<?> save = pool.submit(() -> SiteContext.run(1L, () -> writer.save(message)));
+            Thread.sleep(1000);                        // 저장이 잠금에 걸려 기다릴 시간
+            commit.countDown();
+            move.get();
+            save.get();
+        } finally {
+            pool.shutdown();
+        }
+
+        assertThat(count("SELECT COUNT(*) FROM location_event WHERE idempotency_key = ? AND site_id = 1", key)).isEqualTo(1);
+        assertThat(count("SELECT COUNT(*) FROM equipment_zone_presence WHERE equipment_id = ?", mover)).isZero();
+        assertThat(count("SELECT COUNT(*) FROM geofence_event WHERE equipment_id = ?", mover)).isZero();
+        assertThat(redis.opsForZSet().score(LatestLocationCache.fleetKey(1L), String.valueOf(mover))).isNull();
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
     }
 
     /* 스레드마다 현재 현장이 비어 있어 옛 현장(1)을 직접 정한다 — 인터셉터가 하는 일 */
