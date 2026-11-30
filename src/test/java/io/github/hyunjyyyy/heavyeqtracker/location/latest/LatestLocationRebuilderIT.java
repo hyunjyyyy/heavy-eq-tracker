@@ -88,8 +88,13 @@ class LatestLocationRebuilderIT extends IntegrationTest {
 
         /* 이미 남아 있는 멤버(이동 때 ZREM 실패 등)는 재구성이 뺀다 */
         redis.opsForGeo().add(fleetA, new Point(126.978, 37.5665), String.valueOf(id));
+        redis.opsForGeo().add(fleetA, new Point(126.978, 37.5665), "not-an-id");   // 숫자가 아니어도 기동이 죽지 않는다
+        Long stayer = newEquipment();
+        redis.opsForGeo().add(fleetA, new Point(126.978, 37.5665), String.valueOf(stayer));
         rebuilder.rebuild();
         assertThat(position(fleetA, id)).isNull();
+        assertThat(redis.opsForZSet().score(fleetA, "not-an-id")).isNull();
+        assertThat(redis.opsForZSet().score(fleetA, String.valueOf(stayer))).isNotNull();   // 이 현장 소속은 그대로
     }
 
     private Point position(String fleetKey, Long id) {
