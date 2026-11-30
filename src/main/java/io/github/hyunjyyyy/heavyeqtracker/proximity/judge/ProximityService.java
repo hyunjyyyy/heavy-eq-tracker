@@ -76,6 +76,9 @@ public class ProximityService {
                 if (latest.isEmpty() || latest.get().recordedAt().isBefore(event.getRecordedAt().minus(props.staleAfter()))) {
                     continue;   // 유령 장비(loc 만료) 또는 오래된 위치
                 }
+                if (!event.getSiteId().equals(latest.get().siteId())) {
+                    continue;   // fleet에 남아 있지만 loc:은 다른 현장 것(옮겨 간 장비)
+                }
                 LatestLocation l = latest.get();
                 double distance = GeoMath.distanceMeters(event.getLat(), event.getLon(), l.lat(), l.lon());
                 double otherError = errorOf(l.horizontalAccuracyM(), l.positioningSource(), props);

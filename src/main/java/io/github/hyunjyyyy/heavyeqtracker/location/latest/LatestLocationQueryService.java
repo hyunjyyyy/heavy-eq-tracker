@@ -1,6 +1,7 @@
 package io.github.hyunjyyyy.heavyeqtracker.location.latest;
 
 import io.github.hyunjyyyy.heavyeqtracker.location.store.LocationEventRepository;
+import io.github.hyunjyyyy.heavyeqtracker.site.EquipmentSiteAssignmentRepository;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -12,10 +13,13 @@ public class LatestLocationQueryService {
 
     private final LatestLocationCache cache;
     private final LocationEventRepository eventRepository;
+    private final EquipmentSiteAssignmentRepository assignments;
 
-    public LatestLocationQueryService(LatestLocationCache cache, LocationEventRepository eventRepository) {
+    public LatestLocationQueryService(LatestLocationCache cache, LocationEventRepository eventRepository,
+                                      EquipmentSiteAssignmentRepository assignments) {
         this.cache = cache;
         this.eventRepository = eventRepository;
+        this.assignments = assignments;
     }
 
     @Transactional(readOnly = true)
@@ -29,7 +33,11 @@ public class LatestLocationQueryService {
         Optional<LatestLocation> fromDb = eventRepository
                 .findFirstByEquipmentIdOrderByRecordedAtDesc(equipmentId)
                 .map(LatestLocation::from);
-        fromDb.ifPresent(cache::put);   // 이 현장의 옛 위치여도 put이 recordedAt을 비교해 새 값을 덮지 않는다
+        /* 옮겨 간 장비의 옛 현장 위치는 돌려주기만 한다. 캐시에 넣으면 이동 때 뺀 fleet:{옛 현장}에 되살아난다 */
+        fromDb.filter(l -> assignments.findByEquipmentIdAndAssignedToIsNull(equipmentId)
+                        .filter(a -> a.covers(l.siteId(), l.recordedAt()))
+                        .isPresent())
+                .ifPresent(cache::put);   // put이 recordedAt을 비교해 새 값을 덮지 않는다
         return fromDb;
     }
 }

@@ -94,7 +94,7 @@ public class LocationEventWriter {
 
     private boolean belongsToOpenAssignment(LocationMessage m) {
         return assignments.findByEquipmentIdAndAssignedToIsNull(m.equipmentId())
-                .filter(a -> a.getSiteId().equals(m.siteId()) && !m.recordedAt().isBefore(a.getAssignedFrom()))
+                .filter(a -> a.covers(m.siteId(), m.recordedAt()))
                 .isPresent();
     }
 }

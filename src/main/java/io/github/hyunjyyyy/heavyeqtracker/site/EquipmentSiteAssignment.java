@@ -35,6 +35,11 @@ public class EquipmentSiteAssignment {
         this.assignedTo = assignedTo;
     }
 
+    /** 이 배정이 그 현장의 그 시각을 덮는가. 시작은 포함, 끝은 미포함(열려 있으면 끝없음) */
+    public boolean covers(long siteId, Instant at) {
+        return this.siteId == siteId && !at.isBefore(assignedFrom) && (assignedTo == null || at.isBefore(assignedTo));
+    }
+
     public void close(Instant at) {
         this.assignedTo = at;
     }

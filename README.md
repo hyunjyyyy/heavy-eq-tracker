@@ -163,6 +163,8 @@ Docker만 켜져 있으면 됨. 시험이 Testcontainers로 MySQL 9.7·Redis 8·
 - 위치의 현장은 **찍힌 시각**의 배정으로 정함. 끊겼다가 장비를 옮긴 뒤에 도착한 위치도 찍힌 곳의 현장으로 감. (#30 결정 1)
 - `@TenantId`는 DB만 막음. Redis는 GEO 키를 현장별(`fleet:{siteId}`)로 두고, 장비 단위 `loc:{id}`는 꺼낸 값의 `siteId`로 거름.
 - Redis는 DB 사본이라 기동 때 최근 24시간 장비별 최신 위치로 다시 채움. (#30 결정 4)
+  - 채우는 것은 지금 배정(열린 배정)의 위치뿐. 옮겨 간 장비의 옛 현장 위치는 넣지 않고, `fleet:{siteId}`에 남은 다른 현장 소속 장비는 이때 뺌
+  - 조회의 캐시 미스 채우기도 같은 규칙. 현황과 근접 후보는 `loc:`의 `siteId`가 다르면 버림
 - **장비 이동**
   - 옛 현장 경로로 `POST …/move`를 받으면 장비 행을 잠그고, 옛 배정을 닫고, 새 배정을 열고, `EquipmentMoved`를 발행
   - 같은 트랜잭션에서 옛 현장의 구역 체류는 EXIT, 근접 쌍은 CLEAR로 닫고(원인 위치 없음), 커밋 뒤 `fleet:{옛 현장}`에서 뺌
@@ -217,6 +219,7 @@ Get-Content dev\seed.sql | docker exec -i heavy-eq-tracker-mysql-1 mysql -uroot 
 | 400 | 검증 실패(ProblemDetail), 헤더·바디 장비 ID 불일치, 키 길이 초과 |
 | 404 | 장비 없음 |
 | 422 | 장비는 있는데 `recordedAt` 시점에 현장 배정이 없음(단말 시계 오류 등) |
+| 422 | `recordedAt`이 서버 시각보다 1분 넘게 앞섬(`tracker.ingest.max-future-skew`). 저장되면 그 장비의 정상 보고가 전부 늦은 위치로 처리됨 |
 | 429 + `Retry-After: 1` | 장비당 초당 10건 초과 |
 
 현장은 보내지 않음. 서버가 배정 이력에서 찾음.

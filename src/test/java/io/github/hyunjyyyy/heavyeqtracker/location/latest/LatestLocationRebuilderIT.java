@@ -4,6 +4,9 @@ import io.github.hyunjyyyy.heavyeqtracker.location.FixType;
 import io.github.hyunjyyyy.heavyeqtracker.location.store.LocationEventRepository;
 
 import io.github.hyunjyyyy.heavyeqtracker.IntegrationTest;
+import io.github.hyunjyyyy.heavyeqtracker.site.EquipmentMoveService;
+import io.github.hyunjyyyy.heavyeqtracker.site.Site;
+import io.github.hyunjyyyy.heavyeqtracker.site.SiteRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.geo.Point;
@@ -18,6 +21,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -28,6 +32,8 @@ class LatestLocationRebuilderIT extends IntegrationTest {
     @Autowired LatestLocationCache cache;
     @Autowired LatestLocationRebuilder rebuilder;
     @Autowired StringRedisTemplate redis;
+    @Autowired SiteRepository siteRepository;
+    @Autowired EquipmentMoveService moveService;
 
     @Test
     void rebuildRestoresCacheAndSiteFleetAfterRedisLoss() throws Exception {
@@ -57,6 +63,37 @@ class LatestLocationRebuilderIT extends IntegrationTest {
         flushRedis();
         assertThat(rebuilder.rebuild()).isZero();
         assertThat(cache.get(id)).isEmpty();
+    }
+
+    @Test
+    void movedEquipmentIsNotRevivedInOldSiteFleet() throws Exception {
+        long siteB = siteRepository.save(new Site("test-site-b")).getId();
+        Long id = newEquipment();
+        String key = report(id, Instant.now());
+        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(200))
+                .until(() -> events.findByIdempotencyKey(key).isPresent() && cache.get(id).isPresent());
+        moveService.move(1L, id, siteB);
+        String fleetA = LatestLocationCache.fleetKey(1L);
+        await().atMost(Duration.ofSeconds(5)).until(() -> position(fleetA, id) == null);
+
+        /* 새 현장에서 아직 보고가 없어 마지막 위치는 옛 현장 것이다 */
+        flushRedis();
+        assertThat(rebuilder.rebuild()).isZero();
+        assertThat(position(fleetA, id)).isNull();
+
+        /* 옛 현장 경로로 조회하면 이력은 보이지만(캐시 미스 → DB) 캐시·fleet에는 넣지 않는다 */
+        mvc.perform(get("/api/v1/sites/1/equipment/{id}/latest", id)).andExpect(status().isOk());
+        assertThat(cache.get(id)).isEmpty();
+        assertThat(position(fleetA, id)).isNull();
+
+        /* 이미 남아 있는 멤버(이동 때 ZREM 실패 등)는 재구성이 뺀다 */
+        redis.opsForGeo().add(fleetA, new Point(126.978, 37.5665), String.valueOf(id));
+        rebuilder.rebuild();
+        assertThat(position(fleetA, id)).isNull();
+    }
+
+    private Point position(String fleetKey, Long id) {
+        return redis.opsForGeo().position(fleetKey, String.valueOf(id)).get(0);
     }
 
     private void flushRedis() {

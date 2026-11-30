@@ -65,11 +65,30 @@ class IngestGuardIT extends IntegrationTest {
                 .until(() -> eventRepository.count() == 10);
     }
 
+    @Test
+    void futureRecordedAtIs422AndKeyStaysUsable() throws Exception {
+        Long id = newEquipment();
+        String key = UUID.randomUUID().toString();
+
+        report(id, key, Instant.now().plus(Duration.ofHours(1))).andExpect(status().isUnprocessableContent());
+        report(id, key, Instant.now().plus(Duration.ofSeconds(30))).andExpect(status().isAccepted());   // 허용 오차(1분) 안
+
+        /* 거절된 요청이 멱등키를 잡지 않았으니 같은 키의 두 번째 요청이 저장된다 */
+        await().atMost(Duration.ofSeconds(10))
+                .pollInterval(Duration.ofMillis(200))
+                .until(() -> eventRepository.findByIdempotencyKey(key).isPresent());
+        assertThat(eventRepository.count()).isEqualTo(1);
+    }
+
     private ResultActions report(Long id, String key) throws Exception {
+        return report(id, key, Instant.now());
+    }
+
+    private ResultActions report(Long id, String key, Instant recordedAt) throws Exception {
         String body = """
                 {"equipmentId": %d, "lat": 37.5665, "lon": 126.9780,
                  "fixType": "SINGLE", "horizontalAccuracyM": 3.0, "recordedAt": "%s"}
-                """.formatted(id, Instant.now());
+                """.formatted(id, recordedAt);
         return mvc.perform(post("/api/v1/locations")
                 .header("Idempotency-Key", key)
                 .header("X-Equipment-Id", id)
