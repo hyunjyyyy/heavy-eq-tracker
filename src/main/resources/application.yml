@@ -40,6 +40,8 @@ management:
         # 기본 상한은 30초. 포화되면 판정 지연이 그걸 넘어 p99가 30초에 막힌다
         "[tracker.location.judged]": 20m
 tracker:
+  ingest:
+    max-future-skew: 1m      # recordedAt이 서버 시각보다 이만큼 넘게 앞서면 422
   rate-limit:
     per-second: 10
   proximity:

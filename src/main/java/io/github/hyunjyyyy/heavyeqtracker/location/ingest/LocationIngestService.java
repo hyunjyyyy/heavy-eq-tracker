@@ -18,18 +18,26 @@ public class LocationIngestService {
     private final EquipmentRepository equipmentRepository;
     private final EquipmentSiteAssignmentRepository assignments;
     private final LocationEventProducer producer;
+    private final IngestProperties props;
 
     public LocationIngestService(IdempotencyStore store,
                                  EquipmentRepository equipmentRepository,
                                  EquipmentSiteAssignmentRepository assignments,
-                                 LocationEventProducer producer) {
+                                 LocationEventProducer producer,
+                                 IngestProperties props) {
         this.store = store;
         this.equipmentRepository = equipmentRepository;
         this.assignments = assignments;
         this.producer = producer;
+        this.props = props;
     }
 
     public LocationAccepted ingest(LocationReport report, String idempotencyKey) {
+        /* 미래 시각이 저장되면 그 장비의 정상 보고가 전부 "늦은 위치"가 돼 그 시각이 지날 때까지 판정·캐시가 멈춘다.
+           멱등키를 잡기 전에 거절해, 단말이 시계를 고친 뒤 같은 키로 다시 보낼 수 있게 한다 */
+        if (report.recordedAt().isAfter(Instant.now().plus(props.maxFutureSkew()))) {
+            throw new RecordedAtInFutureException(report.recordedAt(), props.maxFutureSkew());
+        }
         if (!store.tryAcquire(idempotencyKey)) {
             return new LocationAccepted(idempotencyKey);
         }

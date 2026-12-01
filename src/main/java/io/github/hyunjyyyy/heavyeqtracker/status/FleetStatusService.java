@@ -47,6 +47,10 @@ public class FleetStatusService {
         for (String id : ids) {
             String json = jsons == null ? null : jsons.get(i++);
             LatestLocation latest = json == null ? null : objectMapper.readValue(json, LatestLocation.class);
+            /* loc:은 장비 단위 키라 다른 현장으로 옮겨 간 장비의 위치일 수 있다. fleet에 남은 멤버를 믿지 않는다 */
+            if (latest != null && !Long.valueOf(siteId).equals(latest.siteId())) {
+                continue;
+            }
             Long equipmentId = Long.valueOf(id);
             out.add(new EquipmentStatus(equipmentId, latest, zonesByEquipment.getOrDefault(equipmentId, List.of())));
         }

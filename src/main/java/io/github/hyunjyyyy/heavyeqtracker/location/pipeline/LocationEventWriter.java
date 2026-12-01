@@ -50,14 +50,16 @@ public class LocationEventWriter {
 
     @Transactional
     public void save(LocationMessage m) {
+        /* 이동 API와 같은 잠금. 열린 배정 확인과 판정 사이에 이동이 끼어들지 못한다(#31).
+           트랜잭션의 첫 문장이어야 한다. 다른 조회를 먼저 하면 그때 스냅샷이 잡혀(REPEATABLE READ),
+           잠금을 기다리는 사이 커밋된 이동이 안 보이고 닫힌 옛 배정을 열린 것으로 읽어 판정한다 */
+        Equipment equipment = equipmentRepository.findWithLockById(m.equipmentId())
+                .orElseThrow(() -> new EquipmentNotFoundException(m.equipmentId()));
+
         if (eventRepository.findByIdempotencyKey(m.idempotencyKey()).isPresent()) {
             log.info("duplicate message skipped: idempotencyKey={}", m.idempotencyKey());
             return;
         }
-
-        /* 이동 API와 같은 잠금. 열린 배정 확인과 판정 사이에 이동이 끼어들지 못한다(#31) */
-        Equipment equipment = equipmentRepository.findWithLockById(m.equipmentId())
-                .orElseThrow(() -> new EquipmentNotFoundException(m.equipmentId()));
 
         /* 저장 뒤에 물으면 자기 행이 '같은 시각'으로 걸린다(조회 전 자동 flush). 반드시 저장 전에 */
         boolean late = eventRepository.existsByEquipmentIdAndRecordedAtGreaterThanEqual(
@@ -94,7 +96,7 @@ public class LocationEventWriter {
 
     private boolean belongsToOpenAssignment(LocationMessage m) {
         return assignments.findByEquipmentIdAndAssignedToIsNull(m.equipmentId())
-                .filter(a -> a.getSiteId().equals(m.siteId()) && !m.recordedAt().isBefore(a.getAssignedFrom()))
+                .filter(a -> a.covers(m.siteId(), m.recordedAt()))
                 .isPresent();
     }
 }
